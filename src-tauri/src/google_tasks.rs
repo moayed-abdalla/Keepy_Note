@@ -35,6 +35,21 @@ pub struct Task {
     pub updated: Option<String>,
     pub parent: Option<String>,
     pub position: Option<String>,
+    /// RFC 3339; Google keeps only the calendar date.
+    pub due: Option<String>,
+}
+
+/// Extract `YYYY-MM-DD` from a Google Tasks `due` timestamp.
+pub fn due_to_date(due: &str) -> String {
+    due.get(..10)
+        .filter(|s| s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-'))
+        .unwrap_or(due)
+        .to_string()
+}
+
+/// Build a midnight-UTC RFC 3339 timestamp for the given `YYYY-MM-DD` day.
+pub fn date_to_due(date: &str) -> String {
+    format!("{date}T00:00:00.000Z")
 }
 
 impl Task {
@@ -47,6 +62,7 @@ impl Task {
                 .clone()
                 .unwrap_or_else(|| "needsAction".into()),
             position: self.position.clone(),
+            due: self.due.as_deref().map(due_to_date),
         }
     }
 }
@@ -76,6 +92,8 @@ struct CreateTaskBody {
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +104,9 @@ struct PatchTaskBody {
     notes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<String>,
+    /// `None` = leave unchanged; `Some(None)` = clear; `Some(Some(rfc3339))` = set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<Option<String>>,
 }
 
 pub struct TasksClient {
@@ -251,10 +272,12 @@ impl TasksClient {
         task_list_id: &str,
         title: &str,
         notes: Option<&str>,
+        due: Option<&str>,
     ) -> Result<Task, String> {
         let body = CreateTaskBody {
             title: title.to_string(),
             notes: notes.map(|s| s.to_string()),
+            due: due.map(date_to_due),
         };
         let mut url = append_path_segment(&format!("{TASKS_BASE}/lists/"), task_list_id)?;
         url.push_str("/tasks");
@@ -275,11 +298,14 @@ impl TasksClient {
         title: Option<String>,
         notes: Option<String>,
         status: Option<String>,
+        // None = unchanged; Some(None) = clear; Some(Some(YYYY-MM-DD)) = set.
+        due: Option<Option<String>>,
     ) -> Result<Task, String> {
         let body = PatchTaskBody {
             title,
             notes,
             status,
+            due: due.map(|inner| inner.map(|d| date_to_due(&d))),
         };
         let mut url = append_path_segment(&format!("{TASKS_BASE}/lists/"), task_list_id)?;
         url.push_str("/tasks/");
@@ -342,10 +368,11 @@ pub fn tasks_fingerprint(tasks: &[Task]) -> String {
         .iter()
         .map(|t| {
             format!(
-                "{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}",
                 t.id,
                 t.title.as_deref().unwrap_or(""),
                 t.status.as_deref().unwrap_or(""),
+                t.due.as_deref().map(due_to_date).unwrap_or_default(),
                 t.updated.as_deref().unwrap_or("")
             )
         })

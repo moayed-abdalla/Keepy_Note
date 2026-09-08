@@ -22,6 +22,9 @@ pub struct StickyTaskItem {
     pub status: String,
     #[serde(default)]
     pub position: Option<String>,
+    /// Date-only due day as `YYYY-MM-DD` (Google Tasks discards time-of-day).
+    #[serde(default)]
+    pub due: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

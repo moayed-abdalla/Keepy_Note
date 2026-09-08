@@ -329,7 +329,7 @@ async fn add_task(
             .ok_or_else(|| "Sticky not found".to_string())?
     };
 
-    let task = state.tasks.create_task(&list_id, &name, None).await?;
+    let task = state.tasks.create_task(&list_id, &name, None, None).await?;
     let item = task.to_sticky_item();
 
     {
@@ -367,7 +367,7 @@ async fn update_task_title(
 
     let task = state
         .tasks
-        .update_task(&list_id, &task_id, Some(name), None, None)
+        .update_task(&list_id, &task_id, Some(name), None, None, None)
         .await?;
     let item = task.to_sticky_item();
 
@@ -413,7 +413,59 @@ async fn set_task_status(
 
     let task = state
         .tasks
-        .update_task(&list_id, &task_id, None, None, Some(status))
+        .update_task(&list_id, &task_id, None, None, Some(status), None)
+        .await?;
+    let item = task.to_sticky_item();
+
+    {
+        let mut store = state.store.lock();
+        if let Some(s) = store.stickies.iter_mut().find(|s| s.id == sticky_id) {
+            if let Some(existing) = s.items.iter_mut().find(|i| i.id == task_id) {
+                *existing = item.clone();
+            }
+            s.remote_updated = None;
+        }
+        store.save(&state.store_path)?;
+    }
+    Ok(item)
+}
+
+#[tauri::command]
+async fn set_task_due(
+    state: State<'_, AppState>,
+    sticky_id: String,
+    task_id: String,
+    due: Option<String>,
+) -> Result<StickyTaskItem, String> {
+    if !state.auth.is_signed_in() {
+        return Err("Not signed in".into());
+    }
+
+    let due_day = due
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty());
+    if let Some(ref day) = due_day {
+        if day.len() != 10
+            || day.as_bytes().get(4) != Some(&b'-')
+            || day.as_bytes().get(7) != Some(&b'-')
+        {
+            return Err("Due date must be YYYY-MM-DD".into());
+        }
+    }
+
+    let list_id = {
+        let store = state.store.lock();
+        store
+            .stickies
+            .iter()
+            .find(|s| s.id == sticky_id)
+            .map(|s| s.task_list_id.clone())
+            .ok_or_else(|| "Sticky not found".to_string())?
+    };
+
+    let task = state
+        .tasks
+        .update_task(&list_id, &task_id, None, None, None, Some(due_day))
         .await?;
     let item = task.to_sticky_item();
 
@@ -883,6 +935,7 @@ pub fn run() {
             add_task,
             update_task_title,
             set_task_status,
+            set_task_due,
             delete_task,
             reorder_task,
             set_sticky_editing,

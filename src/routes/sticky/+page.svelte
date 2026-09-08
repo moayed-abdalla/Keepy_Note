@@ -23,6 +23,8 @@
     title: string;
     status: string;
     position?: string | null;
+    /** Date-only `YYYY-MM-DD` synced to Google Tasks `due`. */
+    due?: string | null;
   };
 
   type StickyNoteState = {
@@ -235,6 +237,32 @@
     }
   }
 
+  async function saveItemDue(item: StickyTaskItem, value: string) {
+    if (!id) return;
+    const next = value.trim() || null;
+    const prev = item.due ?? null;
+    if (next === prev) return;
+    try {
+      const updated = await invoke<StickyTaskItem>('set_task_due', {
+        stickyId: id,
+        taskId: item.id,
+        due: next
+      });
+      items = items.map((i) => (i.id === item.id ? updated : i));
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  function isOverdue(item: StickyTaskItem) {
+    if (!item.due || isCompleted(item)) return false;
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    return item.due < `${yyyy}-${mm}-${dd}`;
+  }
+
   async function removeItem(item: StickyTaskItem) {
     if (!id) return;
     try {
@@ -427,7 +455,12 @@
     onfinalize={handleFinalize}
   >
     {#each items as item (item.id)}
-      <div class="item" class:done={isCompleted(item)} animate:flip={{ duration: flipDurationMs }}>
+      <div
+        class="item"
+        class:done={isCompleted(item)}
+        class:overdue={isOverdue(item)}
+        animate:flip={{ duration: flipDurationMs }}
+      >
         <span class="dnd-handle chrome" title="Drag to reorder" aria-hidden="true">
           <svg class="ico grip" viewBox="0 0 16 16"
             ><circle cx="5.5" cy="4" r="1" fill="currentColor" stroke="none" /><circle
@@ -474,6 +507,26 @@
           }}
           onkeydown={(e) => {
             if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+          }}
+        />
+        <input
+          class="item-due"
+          class:chrome={!item.due}
+          class:has-due={!!item.due}
+          type="date"
+          value={item.due ?? ''}
+          title={item.due ? `Due ${item.due}` : 'Set due date'}
+          aria-label="Due date"
+          onfocus={async () => {
+            dragDisabled = true;
+            await onFocus();
+          }}
+          onchange={async (e) => {
+            await saveItemDue(item, (e.currentTarget as HTMLInputElement).value);
+          }}
+          onblur={async () => {
+            dragDisabled = false;
+            await onBlur();
           }}
         />
         <button class="icon del chrome" title="Delete" onclick={() => removeItem(item)}>
@@ -763,6 +816,33 @@
   .item.done .item-title {
     text-decoration: line-through;
     opacity: 0.55;
+  }
+
+  .item.overdue .item-due {
+    color: #ff8a80;
+  }
+
+  .item-due {
+    flex-shrink: 0;
+    width: 7.6rem;
+    max-width: 38%;
+    border: none;
+    background: transparent;
+    color: var(--note-muted);
+    outline: none;
+    font-size: 0.72rem;
+    padding: 2px 0;
+    font-family: inherit;
+  }
+
+  .item-due.has-due {
+    color: var(--note-accent);
+  }
+
+  .item-due::-webkit-calendar-picker-indicator {
+    opacity: 0.55;
+    cursor: pointer;
+    filter: invert(0.85);
   }
 
   .dnd-handle {
