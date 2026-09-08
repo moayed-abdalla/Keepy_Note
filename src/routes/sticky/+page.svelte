@@ -59,6 +59,36 @@
   const DEFAULT_THEME: ThemeKey = 'navy';
   const flipDurationMs = 180;
 
+  /** Grow a textarea to fit wrapped text so the full title stays visible. */
+  function autosize(node: HTMLTextAreaElement, _trigger?: string) {
+    const fit = () => {
+      node.style.height = '0px';
+      node.style.height = `${node.scrollHeight}px`;
+    };
+
+    fit();
+    node.addEventListener('input', fit);
+
+    let lastWidth = node.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      const width = node.offsetWidth;
+      if (width === lastWidth) return;
+      lastWidth = width;
+      fit();
+    });
+    observer.observe(node);
+
+    return {
+      update() {
+        fit();
+      },
+      destroy() {
+        node.removeEventListener('input', fit);
+        observer.disconnect();
+      }
+    };
+  }
+
   function normalizeTheme(value: string | null | undefined): ThemeKey {
     if (value && THEME_KEYS.includes(value as ThemeKey)) return value as ThemeKey;
     return 'graphite';
@@ -493,22 +523,27 @@
           onblur={() => (dragDisabled = false)}
           aria-label="Complete"
         />
-        <input
+        <textarea
           class="item-title"
+          rows="1"
           value={item.title}
+          use:autosize={item.title}
           onfocus={async () => {
             dragDisabled = true;
             await onFocus();
           }}
           onblur={async (e) => {
             dragDisabled = false;
-            await saveItemTitle(item, (e.currentTarget as HTMLInputElement).value);
+            await saveItemTitle(item, (e.currentTarget as HTMLTextAreaElement).value);
             await onBlur();
           }}
           onkeydown={(e) => {
-            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              (e.currentTarget as HTMLTextAreaElement).blur();
+            }
           }}
-        />
+        ></textarea>
         <input
           class="item-due"
           class:chrome={!item.due}
@@ -734,6 +769,7 @@
   .icon.del {
     width: 24px;
     height: 24px;
+    margin-top: 1px;
   }
 
   .ico {
@@ -803,10 +839,11 @@
 
   .item {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 4px;
     padding: 4px 4px;
     border-radius: 6px;
+    min-width: 0;
   }
 
   .item:hover {
@@ -833,6 +870,7 @@
     font-size: 0.72rem;
     padding: 2px 0;
     font-family: inherit;
+    margin-top: 1px;
   }
 
   .item-due.has-due {
@@ -852,7 +890,7 @@
     cursor: grab;
     color: var(--note-muted);
     user-select: none;
-    padding: 0 2px;
+    padding: 2px 2px 0;
     flex-shrink: 0;
   }
 
@@ -861,6 +899,7 @@
     height: 16px;
     flex-shrink: 0;
     accent-color: var(--note-accent);
+    margin-top: 3px;
   }
 
   .item-title {
@@ -870,8 +909,14 @@
     color: var(--note-text);
     outline: none;
     font-size: 0.88rem;
+    line-height: 1.35;
     min-width: 0;
     padding: 2px 0;
+    resize: none;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: pre-wrap;
   }
 
   .add-row {
