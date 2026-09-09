@@ -1,6 +1,6 @@
 [package]
 name = "keepy-note"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lightweight desktop sticky notes backed by Google Tasks"
 authors = ["you"]
 edition = "2021"

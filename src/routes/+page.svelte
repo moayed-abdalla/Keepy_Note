@@ -3,7 +3,7 @@
   import { getVersion } from '@tauri-apps/api/app';
   import { invoke } from '@tauri-apps/api/core';
   import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
-  import { check } from '@tauri-apps/plugin-updater';
+  import { check, type Update } from '@tauri-apps/plugin-updater';
   import { relaunch } from '@tauri-apps/plugin-process';
 
   type AuthStatus = { signed_in: boolean };
@@ -40,6 +40,16 @@
   let pinBusy = $state(false);
   let pinningTitle = $state('');
   let pinError = $state('');
+
+  let pendingUpdate = $state<Update | null>(null);
+  let updateInstalling = $state(false);
+  let updateError = $state('');
+  let downloadBytes = $state(0);
+  let downloadTotal = $state(0);
+
+  let downloadPercent = $derived(
+    downloadTotal > 0 ? Math.min(100, Math.round((downloadBytes / downloadTotal) * 100)) : 0
+  );
 
   let filtered = $derived(
     (() => {
@@ -113,6 +123,7 @@
   async function checkForUpdates() {
     authBusy = true;
     authError = '';
+    updateError = '';
     message = 'Checking for updates…';
     try {
       const update = await check();
@@ -120,15 +131,52 @@
         message = "You're on the latest version.";
         return;
       }
-      message = `Downloading update ${update.version}…`;
-      await update.downloadAndInstall();
-      message = 'Update installed. Restarting…';
-      await relaunch();
+      pendingUpdate = update;
+      downloadBytes = 0;
+      downloadTotal = 0;
+      message = '';
+      profileOpen = false;
     } catch (e) {
       authError = String(e);
       message = '';
     } finally {
       authBusy = false;
+    }
+  }
+
+  function dismissUpdateDialog() {
+    if (updateInstalling) return;
+    pendingUpdate = null;
+    updateError = '';
+    downloadBytes = 0;
+    downloadTotal = 0;
+  }
+
+  async function installPendingUpdate() {
+    if (!pendingUpdate || updateInstalling) return;
+    updateInstalling = true;
+    updateError = '';
+    downloadBytes = 0;
+    downloadTotal = 0;
+    try {
+      await pendingUpdate.downloadAndInstall((event) => {
+        switch (event.event) {
+          case 'Started':
+            downloadTotal = event.data.contentLength ?? 0;
+            downloadBytes = 0;
+            break;
+          case 'Progress':
+            downloadBytes += event.data.chunkLength;
+            break;
+          case 'Finished':
+            break;
+        }
+      });
+      message = 'Update installed. Restarting…';
+      await relaunch();
+    } catch (e) {
+      updateError = String(e);
+      updateInstalling = false;
     }
   }
 
@@ -465,6 +513,58 @@
   </div>
 </div>
 
+{#if pendingUpdate}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="update-backdrop"
+    role="presentation"
+    onclick={() => dismissUpdateDialog()}
+    onkeydown={(e) => e.key === 'Escape' && dismissUpdateDialog()}
+  ></div>
+  <div class="update-dialog stack" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+    <div>
+      <h2 id="update-dialog-title">Update available</h2>
+      <div class="muted">
+        v{pendingUpdate.currentVersion} → v{pendingUpdate.version}
+      </div>
+    </div>
+
+    <div class="update-notes">
+      {#if pendingUpdate.body?.trim()}
+        <pre class="update-changelog">{pendingUpdate.body}</pre>
+      {:else}
+        <p class="muted">A new version of Keepy Note is ready to install.</p>
+      {/if}
+    </div>
+
+    {#if updateInstalling}
+      <div class="update-progress stack">
+        <div class="muted">
+          {#if downloadTotal > 0}
+            Downloading… {downloadPercent}%
+          {:else}
+            Downloading update…
+          {/if}
+        </div>
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" style="width: {downloadTotal > 0 ? downloadPercent : 15}%"></div>
+        </div>
+      </div>
+    {/if}
+
+    {#if updateError}
+      <div class="error" role="alert">{updateError}</div>
+    {/if}
+
+    <div class="row" style="justify-content: flex-end;">
+      <button class="btn" disabled={updateInstalling} onclick={dismissUpdateDialog}>Later</button>
+      <button class="btn primary" disabled={updateInstalling} onclick={installPendingUpdate}>
+        {updateInstalling ? 'Updating…' : 'Update'}
+      </button>
+    </div>
+  </div>
+{/if}
+
 <style>
   .header-row {
     display: flex;
@@ -536,5 +636,70 @@
   .hint {
     margin: 0;
     min-height: 1.2em;
+  }
+
+  .update-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.55);
+  }
+
+  .update-dialog {
+    position: fixed;
+    z-index: 70;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: min(380px, calc(100vw - 32px));
+    max-height: min(520px, calc(100vh - 32px));
+    padding: 16px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+    overflow: auto;
+  }
+
+  .update-dialog h2 {
+    margin: 0 0 4px;
+  }
+
+  .update-notes {
+    max-height: 240px;
+    overflow: auto;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .update-changelog {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+    font-size: 0.9rem;
+    line-height: 1.45;
+    color: var(--text);
+  }
+
+  .update-progress {
+    gap: 8px;
+  }
+
+  .progress-track {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width 0.15s ease;
   }
 </style>
