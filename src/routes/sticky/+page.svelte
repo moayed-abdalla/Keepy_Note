@@ -957,6 +957,13 @@
     overflow: auto;
     padding: 2px 6px 4px;
     min-height: 0;
+    scrollbar-width: none;
+  }
+
+  .checklist::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 
   .item {
