@@ -39,9 +39,16 @@ pub struct StickyNoteState {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// When true, the sticky window height follows the list content.
+    #[serde(default = "default_auto_height")]
+    pub auto_height: bool,
     pub pin_mode: PinMode,
     /// Fingerprint of remote list state for change detection (e.g. joined updated timestamps).
     pub remote_updated: Option<String>,
+}
+
+fn default_auto_height() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

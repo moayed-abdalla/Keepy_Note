@@ -248,6 +248,7 @@ fn pin_list_inner_owned(
         y: 80.0 + (count * 24.0),
         width: 280.0,
         height: 360.0,
+        auto_height: true,
         pin_mode: PinMode::AlwaysOnTop,
         remote_updated,
     };
@@ -600,6 +601,22 @@ async fn update_sticky_geometry(
 }
 
 #[tauri::command]
+async fn set_sticky_auto_height(
+    state: State<'_, AppState>,
+    id: String,
+    auto_height: bool,
+) -> Result<(), String> {
+    let mut store = state.store.lock();
+    let sticky = store
+        .stickies
+        .iter_mut()
+        .find(|s| s.id == id)
+        .ok_or_else(|| "Sticky not found".to_string())?;
+    sticky.auto_height = auto_height;
+    store.save(&state.store_path)
+}
+
+#[tauri::command]
 async fn update_sticky_color(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -940,6 +957,7 @@ pub fn run() {
             reorder_task,
             set_sticky_editing,
             update_sticky_geometry,
+            set_sticky_auto_height,
             update_sticky_color,
             set_pin_mode,
             unpin_sticky,

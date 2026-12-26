@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { flip } from 'svelte/animate';
   import { dndzone } from 'svelte-dnd-action';
   import { page } from '$app/stores';
   import { invoke } from '@tauri-apps/api/core';
-  import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { currentMonitor, getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import { clampFitHeight, heightChanged } from '$lib/sticky-fit';
 
   type PinMode = 'always_on_top' | 'desktop_embed';
   type ThemeKey =
@@ -33,6 +34,7 @@
     items: StickyTaskItem[];
     color: string;
     pin_mode: PinMode;
+    auto_height?: boolean;
   };
 
   // Rainbow order + grey. Keys `navy` / `purple` / `graphite` kept for saved notes.
@@ -105,6 +107,15 @@
   let unlisten: UnlistenFn | null = null;
   let titleTimer: ReturnType<typeof setTimeout> | null = null;
   let dragDisabled = $state(false);
+  let autoHeight = $state(true);
+  let measuring = $state(false);
+  let stickyEl = $state<HTMLDivElement | null>(null);
+  let applyingFit = false;
+  let userResizing = false;
+  let lastLogicalHeight = 0;
+  let fitQueued = false;
+  let fitObserver: ResizeObserver | null = null;
+  let suppressLockTimer: ReturnType<typeof setTimeout> | null = null;
 
   let id = $derived($page.url.searchParams.get('id') ?? '');
 
@@ -115,6 +126,59 @@
     items = sticky.items ?? [];
     theme = normalizeTheme(sticky.color);
     pinMode = sticky.pin_mode;
+    autoHeight = sticky.auto_height !== false;
+  }
+
+  async function workAreaHeight() {
+    try {
+      const monitor = await currentMonitor();
+      if (monitor) return monitor.workArea.size.height / monitor.scaleFactor;
+    } catch {
+      /* ignore */
+    }
+    return 900;
+  }
+
+  function measureContentHeight(root: HTMLElement) {
+    measuring = true;
+    root.classList.add('measuring');
+    const height = root.offsetHeight;
+    root.classList.remove('measuring');
+    measuring = false;
+    return height;
+  }
+
+  async function fitStickyHeight() {
+    if (!autoHeight || userResizing || !stickyEl) return;
+    const win = getCurrentWindow();
+    const factor = await win.scaleFactor();
+    const size = await win.innerSize();
+    const width = size.width / factor;
+    const next = clampFitHeight(measureContentHeight(stickyEl), await workAreaHeight());
+    lastLogicalHeight = size.height / factor;
+    if (!heightChanged(lastLogicalHeight, next)) return;
+    applyingFit = true;
+    lastLogicalHeight = next;
+    if (suppressLockTimer) clearTimeout(suppressLockTimer);
+    try {
+      await win.setSize(new LogicalSize(width, next));
+    } finally {
+      suppressLockTimer = setTimeout(() => {
+        applyingFit = false;
+        suppressLockTimer = null;
+      }, 120);
+    }
+  }
+
+  function scheduleFit() {
+    if (!autoHeight || fitQueued) return;
+    fitQueued = true;
+    requestAnimationFrame(() => {
+      fitQueued = false;
+      tick()
+        .then(() => fitStickyHeight())
+        .catch(() => undefined);
+    });
   }
 
   function queueRename() {
@@ -185,10 +249,42 @@
     await getCurrentWindow().startDragging();
   }
 
+  function resizeChangesHeight(direction: ResizeDirection) {
+    return direction !== 'East' && direction !== 'West';
+  }
+
   async function startResize(e: MouseEvent, direction: ResizeDirection) {
     e.preventDefault();
     e.stopPropagation();
-    await getCurrentWindow().startResizeDragging(direction);
+    const win = getCurrentWindow();
+    const before = await win.innerSize();
+    const factor = await win.scaleFactor();
+    const heightBefore = before.height / factor;
+    userResizing = true;
+
+    const finish = async () => {
+      window.removeEventListener('mouseup', finish);
+      window.removeEventListener('pointerup', finish);
+      try {
+        if (resizeChangesHeight(direction) && autoHeight) {
+          const after = await win.innerSize();
+          const nextFactor = await win.scaleFactor();
+          const heightAfter = after.height / nextFactor;
+          if (heightChanged(heightBefore, heightAfter)) {
+            autoHeight = false;
+            if (id) {
+              await invoke('set_sticky_auto_height', { id, autoHeight: false });
+            }
+          }
+        }
+      } finally {
+        userResizing = false;
+        if (autoHeight) scheduleFit();
+      }
+    };
+    window.addEventListener('mouseup', finish);
+    window.addEventListener('pointerup', finish);
+    await win.startResizeDragging(direction);
   }
 
   /** Drag the sticky by the list name; click (no move) focuses to rename. */
@@ -377,20 +473,43 @@
           height: size.height / factor
         });
       };
+      const startSize = await win.innerSize();
+      const startFactor = await win.scaleFactor();
+      lastLogicalHeight = startSize.height / startFactor;
       await win.onMoved(() => {
         persistGeometry().catch(() => undefined);
       });
       await win.onResized(() => {
         persistGeometry().catch(() => undefined);
+        if (autoHeight && !applyingFit && !userResizing) scheduleFit();
       });
+      if (stickyEl) {
+        fitObserver = new ResizeObserver(() => scheduleFit());
+        fitObserver.observe(stickyEl);
+        const checklist = stickyEl.querySelector('.checklist');
+        if (checklist) fitObserver.observe(checklist);
+      }
+      scheduleFit();
     } catch (e) {
       error = String(e);
     }
   });
 
+  $effect(() => {
+    stickyEl;
+    items;
+    showColors;
+    error;
+    autoHeight;
+    title;
+    scheduleFit();
+  });
+
   onDestroy(() => {
     if (unlisten) unlisten();
     if (titleTimer) clearTimeout(titleTimer);
+    if (suppressLockTimer) clearTimeout(suppressLockTimer);
+    fitObserver?.disconnect();
   });
 </script>
 
@@ -398,7 +517,10 @@
 <div
   class="sticky"
   class:chrome-locked={showColors}
+  class:auto-fit={autoHeight}
+  class:measuring
   data-theme={theme}
+  bind:this={stickyEl}
   onmousedown={startDrag}
 >
   <div class="toolbar" data-tauri-drag-region>
@@ -942,6 +1064,22 @@
     opacity: 1;
     padding: 6px 10px 10px;
     border-top-color: var(--note-line);
+  }
+
+  .sticky.auto-fit .add-row,
+  .sticky.measuring .add-row {
+    max-height: 48px;
+    padding: 6px 10px 10px;
+    border-top-color: var(--note-line);
+  }
+
+  .sticky.measuring {
+    height: auto;
+  }
+
+  .sticky.measuring .checklist {
+    flex: none;
+    overflow: visible;
   }
 
   .add-input {
